@@ -9,7 +9,7 @@ if (( BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 1) ))
 fi
 
 #═══════════════════════════════════════════════════════════════════════════════
-#  songbox v0.1.5 [Sing-box 统一内核]
+#  songbox v0.1.6 [Sing-box 统一内核]
 #
 #  架构:
 #    • Sing-box 内核: 承载除 Snell 外的全部协议（TCP/TLS/QUIC 统一管理）
@@ -37,12 +37,21 @@ fi
 #  Surge 订阅（v0.1.5）:
 #    /surge        兼容版，不含 VLESS，适用于全部 Surge 版本
 #    /surge-vless  含 VLESS（REALITY / Vision / WS），需 Surge iOS 6.0+ / Mac 6.12+
+#
+#  v0.1.6:
+#    • Realm 按本机 glibc 选择构建：官方默认 gnu 构建要求 glibc 2.38，
+#      Oracle Linux 8/9、Ubuntu 22.04、Debian 12 改用 -glibc2.28 构建，最终兜底静态 musl；
+#      每个候选下载后实测运行，跑不起来自动换下一个
+#    • Sing-box 1.14 默认构建改为动态链接，Alpine 改用官方静态 musl 构建
+#    • Sing-box 日志级别可在菜单切换（默认 warn 走 journald；debug 写文件，50 MiB 上限）
+#    • Hysteria2 遇到 Ed25519 证书时提示（1.14+ 客户端默认 Chrome QUIC 指纹会握手失败）
+#    • Oracle Linux 使用 oracle-epel-release；Realm 依赖只装缺失项，避免 coreutils-single 冲突
 #═══════════════════════════════════════════════════════════════════════════════
 
-readonly VERSION="0.1.5"
+readonly VERSION="0.1.6"
 readonly AUTHOR="NeverF1ower"
 readonly SCRIPT_NAME="songbox"
-readonly CUSTOM_BUILD="backup-v2+compat-upgrade+realm+subscription-sync+sb-1.14+surge-vless-sub+snell-6.0.0+alpine-cpu-quota+realm-udp-limit"
+readonly CUSTOM_BUILD="backup-v2+compat-upgrade+realm+subscription-sync+sb-1.14+surge-vless-sub+snell-6.0.0+alpine-cpu-quota+realm-udp-limit+realm-glibc-fallback+sb-1.14.8-musl+sb-log-level"
 
 #───────────────────────────────────────────────────────────────────────────────
 # 脚本更新地址（保留 VLESS_* 环境变量，兼容已安装的旧版本）
@@ -78,6 +87,11 @@ readonly SSL_DIR="$CFG/certs"
 readonly SSL_META="$CFG/cert_meta"
 readonly DNS_API_CONF="$CFG/dns_api.conf"
 readonly SB_MIN_VERSION="1.11"
+# Sing-box 日志：默认 warn 走 journald / OpenRC 日志（自带轮转）；
+# 切到 debug 排障时才写独立文件，并由 _sb_log_cap 限制体积。
+readonly SB_LOG_LEVEL_FILE="$CFG/sb_log_level"
+readonly SB_DEBUG_LOG="/var/log/vless-singbox.log"
+readonly SB_DEBUG_LOG_MAX=52428800   # 50 MiB
 
 readonly CURL_TIMEOUT_FAST=5
 readonly CURL_TIMEOUT_NORMAL=10
@@ -612,7 +626,7 @@ check_dependencies() {
             rc-update add cronie default >/dev/null 2>&1 || rc-update add crond default >/dev/null 2>&1 || true
             ;;
         centos)
-            yum install -y epel-release >/dev/null 2>&1
+            _rhel_enable_epel
             yum install -y curl jq openssl ca-certificates cronie tar unzip iproute iptables xz bind-utils >/dev/null 2>&1
             systemctl enable --now crond >/dev/null 2>&1 || true
             ;;
@@ -632,11 +646,21 @@ check_dependencies() {
     return 0
 }
 
+# EPEL：CentOS/Rocky/Alma 叫 epel-release；Oracle Linux 叫 oracle-epel-release-elN，
+# 装 epel-release 会直接失败（Oracle Cloud 的 OL8/OL9 默认镜像就是这种情况）
+_rhel_enable_epel() {
+    yum install -y epel-release >/dev/null 2>&1 && return 0
+    local major
+    major=$(. /etc/os-release 2>/dev/null; echo "${VERSION_ID%%.*}")
+    [[ -n "$major" ]] && yum install -y "oracle-epel-release-el${major}" >/dev/null 2>&1
+    return 0
+}
+
 _install_optional_tools() {
     check_cmd qrencode && return 0
     case "$DISTRO" in
         alpine) apk add --no-cache libqrencode-tools >/dev/null 2>&1 || true ;;
-        centos) yum install -y qrencode >/dev/null 2>&1 || true ;;
+        centos) _rhel_enable_epel; yum install -y qrencode >/dev/null 2>&1 || true ;;
         debian|ubuntu) DEBIAN_FRONTEND=noninteractive apt-get install -y -qq qrencode >/dev/null 2>&1 || true ;;
     esac
     check_cmd qrencode || _warn "qrencode 未安装，终端二维码不可用（不影响协议运行）"
@@ -1373,16 +1397,29 @@ _resolve_singbox_version() {  # _resolve_singbox_version [override]
 }
 
 _download_singbox_binary() {  # _download_singbox_binary <version> <destination>
-    local ver="$1" destination="$2" arch asset url tmp expect found verified actual
+    local ver="$1" destination="$2" arch asset="" url tmp expect found verified actual a
     arch=$(_map_arch "amd64:arm64:armv7") || { _err "不支持的架构: $(uname -m)"; return 1; }
-    [[ "$DISTRO" == "alpine" ]] && apk add --no-cache gcompat libc6-compat >/dev/null 2>&1
 
-    asset="sing-box-${ver}-linux-${arch}.tar.gz"
-    url="https://github.com/SagerNet/sing-box/releases/download/v${ver}/${asset}"
+    # 1.14 起官方默认构建改为动态链接 glibc（purego），musl 系统（Alpine）应使用
+    # 官方静态 musl 构建；老版本没有 musl 资产时才回退到 glibc 构建 + gcompat。
+    local -a assets=("sing-box-${ver}-linux-${arch}.tar.gz")
+    [[ "$(_host_libc)" == "musl" ]] &&
+        assets=("sing-box-${ver}-linux-${arch}-musl.tar.gz" "${assets[@]}")
     tmp=$(mktemp -d) || return 1
-    if ! curl -fsSL --connect-timeout 30 --retry 2 -o "$tmp/pkg.tar.gz" "$url"; then
-        rm -rf "$tmp"; _err "下载失败: $url"; return 1
+    for a in "${assets[@]}"; do
+        url="https://github.com/SagerNet/sing-box/releases/download/v${ver}/${a}"
+        if curl -fsSL --connect-timeout 30 --retry 2 -o "$tmp/pkg.tar.gz" "$url" 2>/dev/null; then
+            asset="$a"; break
+        fi
+    done
+    if [[ -z "$asset" ]]; then
+        rm -rf "$tmp"; _err "下载失败: Sing-box v${ver} (${assets[*]})"; return 1
     fi
+    if [[ "$(_host_libc)" == "musl" && "$asset" != *-musl.tar.gz ]]; then
+        _warn "Sing-box v${ver} 未提供 musl 构建，改用 glibc 构建 + gcompat"
+        check_cmd apk && apk add --no-cache gcompat libc6-compat >/dev/null 2>&1
+    fi
+    _info "Sing-box 资产: ${asset}"
     expect=$(_gh_asset_sha256 "SagerNet/sing-box" "v${ver}" "$asset" 2>/dev/null)
     if [[ -n "$expect" ]]; then
         _verify_sha256 "$tmp/pkg.tar.gz" "$expect" || {
@@ -4864,6 +4901,20 @@ _sb_users() {
     esac
 }
 
+# sing-box 1.14 起 Hysteria2 客户端默认模拟 Chrome QUIC 握手，服务端证书若为
+# Ed25519 会直接握手失败（客户端需手动 disable_chrome_parrot）。acme.sh 默认
+# ec-256、脚本自签为 P-256，都不受影响；这里只拦接管来的 Ed25519 证书。
+_sb_warn_hy2_ed25519_cert() {
+    [[ -n "${_SB_HY2_CERT_CHECKED:-}" ]] && return 0
+    _SB_HY2_CERT_CHECKED=1
+    [[ -f "$SSL_DIR/server.crt" ]] && check_cmd openssl || return 0
+    if openssl x509 -in "$SSL_DIR/server.crt" -noout -text 2>/dev/null |
+        grep -qi 'Public Key Algorithm:.*ED25519'; then
+        _warn "当前证书为 Ed25519：sing-box 1.14+ 的 Hysteria2 客户端默认会握手失败"
+        echo -e "  ${D}建议改用 ECDSA P-256 / RSA 证书，或在客户端设置 disable_chrome_parrot${NC}" >&2
+    fi
+}
+
 # _sb_tls <sni> [alpn_json] [insecure_ignored]
 _sb_tls() {
     local sni="$1" alpn="${2:-}"
@@ -4960,6 +5011,7 @@ _sb_inbound_raw() {
                 '[{type:"trojan", tag:$t, listen:$l, listen_port:$p, users:$u, tls:$tls,
                    transport:{type:"ws", path:$path}}]' ;;
         hy2)
+            _sb_warn_hy2_ed25519_cert
             local tls up down; tls=$(_sb_tls "$sni" '["h3"]')
             up=$(echo "$cfg" | jq -r '.up_mbps // 0')
             down=$(echo "$cfg" | jq -r '.down_mbps // 0')
@@ -5677,10 +5729,17 @@ generate_singbox_config() {  # generate_singbox_config [output_path]
     # cache_file 存不下任何有用状态，却会在每次启动时打开一个可能被异常重启截断的 bbolt 库。
     conf=$(jq -nc --argjson inb "$inbounds" --argjson oub "$outbounds" \
         --argjson route "$route_json" '
-        {log:{level:"debug", timestamp:true, output:"/var/log/vless-singbox.log"},
+        {log:{timestamp:true},
          inbounds:$inb,
          outbounds:$oub,
          route:$route}')
+    local log_level; log_level=$(_sb_log_level)
+    conf=$(echo "$conf" | jq -c --arg l "$log_level" '.log.level = $l')
+    if [[ "$log_level" == "debug" || "$log_level" == "trace" ]]; then
+        conf=$(echo "$conf" | jq -c --arg f "$SB_DEBUG_LOG" '.log.output = $f')
+    fi
+    # 之前长期 debug 留下的大文件也一并截断
+    _sb_log_cap
     # 新版 domain_resolver 引用的 DNS 服务器必须存在
     if ! _sb_uses_legacy_domain_strategy; then
         conf=$(echo "$conf" | jq -c --arg t "$SB_DNS_TAG" \
@@ -5895,7 +5954,13 @@ svc_list() {
     done
 }
 log "INFO: Watchdog 启动"
+SBLOG="/var/log/vless-singbox.log"
 while true; do
+    # Sing-box debug 日志上限 50 MiB，超出原地截断保留最后 1 MiB
+    if [[ -f "$SBLOG" ]] && [[ $(stat -c%s "$SBLOG" 2>/dev/null || echo 0) -gt 52428800 ]]; then
+        tail -c 1048576 "$SBLOG" >"${SBLOG}.t" 2>/dev/null && cat "${SBLOG}.t" >"$SBLOG"; rm -f "${SBLOG}.t"
+        log "INFO: Sing-box debug 日志超过 50 MiB，已截断"
+    fi
     for e in $(svc_list); do
         s="${e%%:*}"; proc="${e##*:}"
         pgrep -x "$proc" >/dev/null 2>&1 || pgrep -f "$proc" >/dev/null 2>&1 || {
@@ -11384,6 +11449,60 @@ manage_handshake_sni() {
     show_single_protocol_info "$proto" false ""
 }
 
+#───────────────────────────────────────────────────────────────────────────────
+# Sing-box 日志级别
+#───────────────────────────────────────────────────────────────────────────────
+_sb_log_level() {
+    local l="${SONGBOX_SB_LOG_LEVEL:-}"
+    [[ -z "$l" && -s "$SB_LOG_LEVEL_FILE" ]] && l=$(head -1 "$SB_LOG_LEVEL_FILE")
+    case "$l" in
+        trace|debug|info|warn|error) echo "$l" ;;
+        *) echo "warn" ;;
+    esac
+}
+
+# debug 日志单独落盘，超过上限就原地截断。sing-box 以 O_APPEND 写入，
+# 原地截断（而不是 mv 替换）能让正在运行的进程继续写同一个文件。
+_sb_log_cap() {
+    local f="${1:-$SB_DEBUG_LOG}" size
+    [[ -f "$f" ]] || return 0
+    size=$(stat -c%s "$f" 2>/dev/null || echo 0)
+    [[ "$size" -gt "$SB_DEBUG_LOG_MAX" ]] || return 0
+    tail -c 1048576 "$f" >"${f}.tail" 2>/dev/null && cat "${f}.tail" >"$f"
+    rm -f "${f}.tail"
+}
+
+_sb_log_uses_file() {
+    case "$(_sb_log_level)" in debug|trace) return 0 ;; esac
+    return 1
+}
+
+set_sb_log_level() {
+    local cur; cur=$(_sb_log_level)
+    _header
+    echo -e "  ${W}Sing-box 日志级别${NC}  当前: ${G}${cur}${NC}" >&2
+    _line
+    _item "1" "warn  ${D}(默认，只记录警告和错误)${NC}"
+    _item "2" "info  ${D}(记录每个连接，排查路由用)${NC}"
+    _item "3" "debug ${D}(最详细，写入 ${SB_DEBUG_LOG}，上限 50 MiB)${NC}"
+    _item "0" "返回"
+    _line
+    local ch lv; read -rp "  请选择: " ch
+    case "$ch" in
+        1) lv="warn" ;; 2) lv="info" ;; 3) lv="debug" ;;
+        *) return 0 ;;
+    esac
+    [[ "$lv" == "$cur" ]] && { _info "日志级别未变化"; return 0; }
+    printf '%s\n' "$lv" >"$SB_LOG_LEVEL_FILE"; chmod 600 "$SB_LOG_LEVEL_FILE"
+    if reload_config; then
+        _ok "Sing-box 日志级别已改为 ${lv}"
+        [[ "$lv" == "debug" ]] && _warn "debug 日志量很大，排查完请改回 warn"
+    else
+        printf '%s\n' "$cur" >"$SB_LOG_LEVEL_FILE"
+        _err "应用失败，已恢复为 ${cur}"
+    fi
+}
+
 show_logs() {
     _header
     echo -e "  ${W}运行日志${NC}" >&2
@@ -11393,6 +11512,7 @@ show_logs() {
     _item "3" "Snell 服务日志"
     _item "4" "Watchdog 日志"
     _item "5" "实时跟踪 Sing-box 日志"
+    _item "6" "Sing-box 日志级别 ${D}(当前: $(_sb_log_level))${NC}"
     _item "0" "返回"
     _line
     local ch; read -rp "  请选择: " ch
@@ -11400,7 +11520,9 @@ show_logs() {
         1) _line; [[ -f "$LOG_FILE" ]] && tail -n 50 "$LOG_FILE" >&2 || _warn "日志不存在"; _pause ;;
         2)
             _line
-            if [[ "$DISTRO" == "alpine" ]]; then
+            if _sb_log_uses_file && [[ -f "$SB_DEBUG_LOG" ]]; then
+                tail -n 50 "$SB_DEBUG_LOG" >&2
+            elif [[ "$DISTRO" == "alpine" ]]; then
                 grep -i "sing-box" /var/log/messages 2>/dev/null | tail -50 >&2 || _warn "无日志"
             else
                 journalctl -u "$SB_SVC" --no-pager -n 50 >&2 2>/dev/null || _warn "无日志"
@@ -11420,8 +11542,10 @@ show_logs() {
             _pause ;;
         4) _line; [[ -f /var/log/vless-watchdog.log ]] && tail -50 /var/log/vless-watchdog.log >&2 || _warn "无日志"; _pause ;;
         5)
-            if [[ "$DISTRO" == "alpine" ]]; then tail -f /var/log/messages
+            if _sb_log_uses_file && [[ -f "$SB_DEBUG_LOG" ]]; then tail -f "$SB_DEBUG_LOG"
+            elif [[ "$DISTRO" == "alpine" ]]; then tail -f /var/log/messages
             else journalctl -u "$SB_SVC" -f; fi ;;
+        6) set_sb_log_level; _pause ;;
         0|"") return ;;
         *) _err "无效选择" ;;
     esac
@@ -11800,7 +11924,7 @@ _realm_version() {
         grep -oE '[0-9]+\.[0-9]+\.[0-9]+([-.a-zA-Z0-9]*)?' | head -1
 }
 
-_realm_libc() {
+_host_libc() {
     if [[ "$DISTRO" == "alpine" ]] ||
        ls /lib/ld-musl-*.so.1 >/dev/null 2>&1 ||
        (check_cmd ldd && ldd --version 2>&1 | grep -qi musl); then
@@ -11810,31 +11934,113 @@ _realm_libc() {
     fi
 }
 
+_realm_libc() { _host_libc; }
 _realm_target() {
     local libc; libc=$(_realm_libc)
     case "$(uname -m)" in
         x86_64|amd64)  echo "x86_64-unknown-linux-${libc}" ;;
         aarch64|arm64) echo "aarch64-unknown-linux-${libc}" ;;
-        armv7l)        echo "armv7-unknown-linux-${libc}eabihf" ;;
+        armv7l|armv7*) echo "armv7-unknown-linux-${libc}eabihf" ;;
         armv6l|arm)    echo "arm-unknown-linux-${libc}eabihf" ;;
         *) return 1 ;;
     esac
 }
 
+# 本机 glibc 版本；musl 或取不到时输出空
+_host_glibc_version() {
+    local v=""
+    v=$(getconf GNU_LIBC_VERSION 2>/dev/null | awk '{print $2}')
+    if [[ -z "$v" ]] && check_cmd ldd; then
+        v=$(ldd --version 2>&1 | head -1 | grep -oE '[0-9]+\.[0-9]+' | tail -1)
+    fi
+    [[ "$v" =~ ^[0-9]+\.[0-9]+ ]] && echo "$v"
+}
+
+# Realm 资产候选，按优先级输出，安装时逐个下载并实测运行，第一个能跑的胜出。
+# 官方默认的 *-linux-gnu 构建要求 GLIBC_2.38（Ubuntu 24.04+ / Debian 13+），
+# 在 Oracle Linux 8/9、Ubuntu 22.04、Debian 12 等系统上直接无法运行——
+# 这正是 Oracle ARM VPS 上安装失败的原因。官方同时提供 *-glibc2.28 构建
+# 和静态链接的 musl 构建，后者不依赖系统 libc，作为最终兜底。
+_realm_asset_candidates() {
+    local arch eabi="" libc glibc
+    case "$(uname -m)" in
+        x86_64|amd64)  arch="x86_64" ;;
+        aarch64|arm64) arch="aarch64" ;;
+        armv7l|armv7*) arch="armv7"; eabi="eabihf" ;;
+        armv6l|arm)    arch="arm";   eabi="eabihf" ;;
+        *) return 1 ;;
+    esac
+    local gnu="realm-${arch}-unknown-linux-gnu${eabi}.tar.gz"
+    local gnu228="realm-${arch}-unknown-linux-gnu${eabi}-glibc2.28.tar.gz"
+    local musl="realm-${arch}-unknown-linux-musl${eabi}.tar.gz"
+    libc=$(_realm_libc)
+    if [[ "$libc" == "musl" ]]; then
+        echo "$musl"; return 0
+    fi
+    glibc=$(_host_glibc_version)
+    if [[ -n "$glibc" ]] && _version_ge "$glibc" "2.38"; then
+        printf '%s\n' "$gnu" "$gnu228" "$musl"
+    elif [[ -n "$glibc" ]] && _version_ge "$glibc" "2.28"; then
+        printf '%s\n' "$gnu228" "$musl"
+    else
+        echo "$musl"
+    fi
+}
+
+# 下载单个 Realm 资产到 <dir>/realm 并确认能在本机运行
+# 返回: 0 成功; 1 下载/解包/运行失败(可换下一个候选); 2 校验失败或用户取消(应中止)
+_realm_fetch_asset() {  # tag asset dir
+    local tag="$1" asset="$2" dir="$3" url archive expected candidate
+    url="https://github.com/$REALM_REPO/releases/download/$tag/$asset"
+    archive="$dir/$asset"
+    _info "下载 Realm $tag: $asset"
+    if ! curl -fL --retry 2 --connect-timeout 10 --max-time 180 -o "$archive" "$url" 2>/dev/null; then
+        _warn "下载失败或该版本未提供此构建: $asset"
+        return 1
+    fi
+    expected=$(_gh_asset_sha256 "$REALM_REPO" "$tag" "$asset" 2>/dev/null || true)
+    if [[ -n "$expected" ]]; then
+        _verify_sha256 "$archive" "$expected" || {
+            _err "Realm SHA-256 校验失败，已拒绝安装"; return 2; }
+        _ok "Realm SHA-256 校验通过"
+    else
+        _confirm_unverified "Realm $tag / $asset" || return 2
+    fi
+    _archive_safe "$archive" "tar.gz" || { _err "Realm 压缩包路径校验失败"; return 2; }
+    rm -rf "$dir/extract"; mkdir -p "$dir/extract"
+    tar -xzf "$archive" -C "$dir/extract" 2>/dev/null || { _warn "Realm 解包失败: $asset"; return 1; }
+    candidate=$(find "$dir/extract" -type f -name realm -print -quit 2>/dev/null)
+    [[ -f "$candidate" ]] || { _warn "压缩包中未找到 realm: $asset"; return 1; }
+    chmod 755 "$candidate"
+    if ! "$candidate" --version >/dev/null 2>&1; then
+        local why
+        why=$("$candidate" --version 2>&1 | grep -oE "GLIBC_[0-9.]+' not found" | head -1)
+        _warn "该构建无法在本系统运行: $asset${why:+（缺少 ${why%% *}）}"
+        return 1
+    fi
+    mv -f "$candidate" "$dir/realm"
+}
+
 _realm_ensure_dependencies() {
-    local missing=() cmd
+    local missing=() pkgs=() cmd
     for cmd in curl jq tar install; do check_cmd "$cmd" || missing+=("$cmd"); done
     [[ ${#missing[@]} -eq 0 ]] && return 0
+    # 只装缺的：RHEL 9 系最小镜像预装 coreutils-single，强装 coreutils 会冲突，
+    # 并导致同一事务里的 jq 也一起装不上
+    for cmd in "${missing[@]}"; do
+        case "$cmd" in install) pkgs+=(coreutils) ;; *) pkgs+=("$cmd") ;; esac
+    done
+    pkgs+=(ca-certificates)
     _info "安装 Realm 所需依赖: ${missing[*]}"
     if check_cmd apk; then
-        apk add --no-cache curl jq ca-certificates tar coreutils >/dev/null 2>&1
+        apk add --no-cache "${pkgs[@]}" >/dev/null 2>&1
     elif check_cmd apt-get; then
         apt-get update >/dev/null 2>&1 &&
-            DEBIAN_FRONTEND=noninteractive apt-get install -y curl jq ca-certificates tar coreutils >/dev/null 2>&1
+            DEBIAN_FRONTEND=noninteractive apt-get install -y "${pkgs[@]}" >/dev/null 2>&1
     elif check_cmd yum; then
-        yum install -y curl jq ca-certificates tar coreutils >/dev/null 2>&1
+        yum install -y "${pkgs[@]}" >/dev/null 2>&1
     else
-        _err "无法识别包管理器，请手动安装: curl jq tar ca-certificates"
+        _err "无法识别包管理器，请手动安装: ${missing[*]}"
         return 1
     fi
     for cmd in curl jq tar install; do
@@ -11884,7 +12090,9 @@ install_realm_core() {
     fi
 
     _realm_ensure_dependencies || return 1
-    local target; target=$(_realm_target) || {
+    local -a assets=()
+    mapfile -t assets < <(_realm_asset_candidates)
+    [[ ${#assets[@]} -gt 0 ]] || {
         _err "Realm 暂不支持此架构: $(uname -m)"
         return 1
     }
@@ -11893,40 +12101,24 @@ install_realm_core() {
         _info "查询 Realm 官方最新版本..."
         tag=$(_gh_latest_tag "$REALM_REPO")
     fi
-    [[ -n "$tag" ]] || { _err "无法取得 Realm 最新版本"; return 1; }
+    [[ -n "$tag" ]] || { _err "无法取得 Realm 最新版本（GitHub API 可能被限流，可稍后重试或手动指定版本）"; return 1; }
     [[ "$tag" == v* ]] || tag="v$tag"
 
-    local asset="realm-${target}.tar.gz"
-    local url="https://github.com/$REALM_REPO/releases/download/$tag/$asset"
-    local tmp archive expected candidate newbin was_running=false
+    local tmp asset="" a rc candidate newbin was_running=false glibc
+    glibc=$(_host_glibc_version)
+    _info "系统匹配: $DISTRO / $(uname -m) / $(_realm_libc)${glibc:+ glibc ${glibc}}"
     tmp=$(mktemp -d) || return 1
-    archive="$tmp/$asset"
-    _info "系统匹配: $DISTRO / $(uname -m) / $(_realm_libc)"
-    _info "下载 Realm $tag: $asset"
-    if ! curl -fL --retry 2 --connect-timeout 10 --max-time 180 -o "$archive" "$url"; then
-        rm -rf "$tmp"; _err "Realm 下载失败: $url"; return 1
+    for a in "${assets[@]}"; do
+        _realm_fetch_asset "$tag" "$a" "$tmp"; rc=$?
+        [[ $rc -eq 0 ]] && { asset="$a"; break; }
+        [[ $rc -eq 2 ]] && { rm -rf "$tmp"; return 1; }
+    done
+    if [[ -z "$asset" ]]; then
+        rm -rf "$tmp"
+        _err "没有可在本系统运行的 Realm 构建（已尝试: ${assets[*]}）"
+        return 1
     fi
-
-    expected=$(_gh_asset_sha256 "$REALM_REPO" "$tag" "$asset" 2>/dev/null || true)
-    if [[ -n "$expected" ]]; then
-        if ! _verify_sha256 "$archive" "$expected"; then
-            rm -rf "$tmp"; _err "Realm SHA-256 校验失败，已拒绝安装"; return 1
-        fi
-        _ok "Realm SHA-256 校验通过"
-    else
-        _confirm_unverified "Realm $tag / $asset" || { rm -rf "$tmp"; return 1; }
-    fi
-
-    _archive_safe "$archive" "tar.gz" || {
-        rm -rf "$tmp"; _err "Realm 压缩包路径校验失败"; return 1; }
-    mkdir -p "$tmp/extract"
-    tar -xzf "$archive" -C "$tmp/extract" 2>/dev/null || {
-        rm -rf "$tmp"; _err "Realm 解包失败"; return 1; }
-    candidate=$(find "$tmp/extract" -type f -name realm -print -quit 2>/dev/null)
-    [[ -f "$candidate" ]] || { rm -rf "$tmp"; _err "压缩包中未找到 realm"; return 1; }
-    chmod 755 "$candidate"
-    "$candidate" --version >/dev/null 2>&1 || {
-        rm -rf "$tmp"; _err "下载的 Realm 核心无法在本系统运行（资产: $asset）"; return 1; }
+    candidate="$tmp/realm"
 
     svc status "$REALM_SVC" >/dev/null 2>&1 && was_running=true
     mkdir -p "$REALM_DIR"; chmod 700 "$REALM_DIR" 2>/dev/null || true
@@ -11944,7 +12136,8 @@ install_realm_core() {
         svc restart "$REALM_SVC" >/dev/null 2>&1 || {
             _err "Realm 核心已更新，但服务重启失败"; return 1; }
     fi
-    _ok "Realm $tag 安装完成 ($target)"
+    printf '%s\n' "$asset" >"$REALM_DIR/.asset" 2>/dev/null || true
+    _ok "Realm $tag 安装完成 (${asset%.tar.gz})"
 }
 
 _realm_rule_count() {
@@ -12511,7 +12704,11 @@ realm_menu() {
         echo -e "  ${D}目录: $REALM_DIR${NC}" >&2
         echo -e "  ${D}配置: $REALM_CONF（可手动编辑）${NC}" >&2
         local target
-        target=$(_realm_target 2>/dev/null || echo "不支持-$(uname -m)")
+        if [[ -s "$REALM_DIR/.asset" ]]; then
+            target=$(head -1 "$REALM_DIR/.asset"); target="${target#realm-}"; target="${target%.tar.gz}"
+        else
+            target=$(_realm_target 2>/dev/null || echo "不支持-$(uname -m)")
+        fi
         echo -e "  ${D}系统匹配: $DISTRO / $target${NC}" >&2
         show_realm_summary
         _line
