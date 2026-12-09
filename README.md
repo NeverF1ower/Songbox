@@ -56,6 +56,7 @@ Snell 使用独立二进制和独立服务；其余协议由 Sing-box 统一管�
 - Bash `4.1` 或更高版本。
 - root 权限。
 - 常见架构：`x86_64/amd64`、`aarch64/arm64`；ARMv7/ARMv6 是否可用取决于对应上游组件是否提供构建。
+- Realm 会按本机 glibc 版本自动选择官方构建：glibc ≥ 2.38 用默认构建，2.28–2.37（Oracle Linux 8/9、Ubuntu 22.04、Debian 12 等）用 `-glibc2.28` 构建，更老或 musl 系统用静态 musl 构建；下载后会实测能否运行，不行就换下一个。
 - VPS 至少具有一个可用的公网 IPv4 或 IPv6 地址。
 - 能访问 GitHub、证书颁发机构和协议组件的下载地址。
 - 云厂商安全组与本机防火墙需要放行实际使用的 TCP/UDP 端口。
@@ -267,6 +268,7 @@ SONGBOX_RESTORE_SHA256='<64位哈希>' vless --restore /root/songbox-backup.tar.
 | `/usr/local/bin/vless-server.sh` | 兼容旧安装的符号链接 |
 | `/usr/local/bin/vless`、`/usr/bin/vless` | 管理脚本快捷命令 |
 | `/var/log/vless-server.log` | 脚本运行日志 |
+| `/var/log/vless-singbox.log` | Sing-box debug 日志（仅在菜单切到 debug 时写入，超过 50 MiB 自动截断；默认 warn 级别走 journald / OpenRC 日志） |
 | `/etc/sysctl.d/99-zz-vless-tuning.conf` | 网络优化生成的 sysctl 配置 |
 | `/etc/modules-load.d/99-vless-bbr.conf` | 网络优化依赖的可加载内核模块（如 `tcp_bbr`、`nf_conntrack`） |
 | `/etc/systemd/system/songbox-sysctl.service`、`/etc/init.d/songbox-sysctl` | 启动后复核服务（systemd / Alpine OpenRC） |
@@ -299,6 +301,8 @@ vless --backup
 可在主菜单选择“检查脚本更新”，也可以重新下载最新版 `songbox.sh`。`v0.1.0` 起规范安装路径改为 `/usr/local/bin/songbox.sh`，快捷命令仍是 `vless`。
 
 `v0.1.3` 已通过 Sing-box `v1.13.12` 和 `v1.14.0` 的真实内核配置校验。`v0.1.3` 起服务端配置不再写入 `auto_detect_interface` 与 `experimental.cache_file`：前者会拉起 sing-tun 的 networkUpdateMonitor，在 netlink 事件频繁的宿主机上可能 select 空转并占满一个 CPU 核心；后者在纯服务端没有可缓存的状态。脚本继续兼容旧 VPS 上的 Sing-box `v1.11`，新安装和“更新到最新版”会使用官方最新稳定版本。核心更新采用暂存下载、SHA-256 校验、候选配置预检、原子切换、服务与监听端口验证；失败时自动回滚旧核心和旧配置。
+
+`v0.1.6` 已通过 Sing-box `v1.14.8` 和 `v1.15.0-alpha.17` 的全协议配置校验（16 个入站，含 ShadowTLS 后端、链式出站与分流规则），没有弃用告警。Alpine 等 musl 系统改用官方静态 musl 构建，不再依赖 gcompat。
 
 旧 VPS 可以直接在旧版菜单中执行“检查脚本更新”：旧脚本会从原仓库地址下载新版，新版首次启动后会迁移到规范路径，并把 `/usr/local/bin/vless-server.sh` 改成兼容链接；旧文件会保留为 `.pre-songbox.bak`。新版更新器同时尝试新旧仓库地址，仓库改名期间不会中断升级链路。原有 `/etc/vless-reality` 配置和服务名保持不变。
 
