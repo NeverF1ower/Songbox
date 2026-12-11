@@ -1,8 +1,8 @@
-# songbox
+# musicbox
 
-一个面向 Linux VPS 的交互式代理服务端管理脚本。它以 Sing-box 作为统一核心，并为 Snell 保留独立服务，帮助你在同一台服务器上安装、组合和维护多种 TCP、TLS、WebSocket 与 QUIC 协议。
+一个面向 Linux VPS 的交互式代理服务端与系统管理脚本（原名 songbox）。它以 Sing-box + Realm 为主体，并为 Snell 保留独立服务，帮助你在同一台服务器上安装、组合和维护多种 TCP、TLS、WebSocket 与 QUIC 协议；同时内置系统更新、Docker、SSH、虚拟内存、DNS、换源等常用运维工具和一键重装系统。
 
-> 当前脚本版本：`v0.1.3`。项目需要 root 权限，会修改服务、证书、Nginx、防火墙和部分内核网络参数。请先了解变更范围，并仅用于合法、合规的网络用途。
+> 当前脚本版本：`v0.2.0`。项目需要 root 权限，会修改服务、证书、Nginx、防火墙和部分内核网络参数。请先了解变更范围，并仅用于合法、合规的网络用途。
 
 ## 项目特点
 
@@ -15,13 +15,16 @@
 - 中转能力：内置 Realm 管理，可将中转机端口原样转发至落地机。
 - 运维能力：服务启停、日志查看、配置重建、端口级流量统计、可验证备份、失败自动回滚和脚本更新。
 - 安全输入：API Token、密码、PSK、UUID、分享链接和订阅 URL 在 SSH 终端中关闭回显。
-- 网络优化：根据 VPS 配置自动生成 BBR/BBR3、IPv4、IPv6 与 conntrack 调优方案。
+- 网络优化：根据 VPS 配置自动生成 BBR/BBR3、IPv4、IPv6 与 conntrack 调优方案，并可安装 XanMod BBRv3 内核、优化系统内核参数。
+- NAT 机资源限制：代理服务 CPU 限额与 TUIC / Hysteria2 / Realm 的 UDP 限速，避免长时间满载被商家关机（systemd 与 Alpine OpenRC 均支持）。
+- 系统工具：系统更新、系统清理、Docker 管理、SSH 登录方式与端口、虚拟内存、DNS 优化、切换软件源。
+- 一键重装系统：基于 [bin456789/reinstall](https://github.com/bin456789/reinstall)，支持 Debian 12 / 13、Alpine、Kali、飞牛 fnOS、Windows。
 
 ## 工作原理
 
 ```mermaid
 flowchart LR
-    A["交互式脚本 songbox.sh"] --> B["状态数据库 db.json"]
+    A["交互式脚本 musicbox.sh"] --> B["状态数据库 db.json"]
     B --> C["生成 Sing-box 配置"]
     B --> D["生成 Snell / ShadowTLS 服务"]
     B --> E["生成订阅与分享链接"]
@@ -65,18 +68,18 @@ Snell 使用独立二进制和独立服务；其余协议由 Sing-box 统一管�
 
 ## 快速开始
 
-以下命令会安装必要的下载工具、从新仓库的 `main` 分支获取脚本，并立即以 root 权限运行。首次执行前，建议先阅读 `songbox.sh` 并确认脚本内容。
+以下命令会安装必要的下载工具、从新仓库的 `main` 分支获取脚本，并立即以 root 权限运行。首次执行前，建议先阅读 `musicbox.sh` 并确认脚本内容。
 
 ### Debian
 
 ```bash
-sudo apt-get update && sudo apt-get install -y curl && curl -fsSL -o songbox.sh https://raw.githubusercontent.com/NeverF1ower/songbox/main/songbox.sh && chmod +x songbox.sh && sudo ./songbox.sh
+sudo apt-get update && sudo apt-get install -y curl && curl -fsSL -o musicbox.sh https://raw.githubusercontent.com/NeverF1ower/musicbox/main/musicbox.sh && chmod +x musicbox.sh && sudo ./musicbox.sh
 ```
 
 ### Ubuntu
 
 ```bash
-sudo apt update && sudo apt install -y curl && curl -fsSL -o songbox.sh https://raw.githubusercontent.com/NeverF1ower/songbox/main/songbox.sh && chmod +x songbox.sh && sudo ./songbox.sh
+sudo apt update && sudo apt install -y curl && curl -fsSL -o musicbox.sh https://raw.githubusercontent.com/NeverF1ower/musicbox/main/musicbox.sh && chmod +x musicbox.sh && sudo ./musicbox.sh
 ```
 
 ### Alpine Linux
@@ -84,12 +87,13 @@ sudo apt update && sudo apt install -y curl && curl -fsSL -o songbox.sh https://
 Alpine 默认不提供 Bash，以下命令请在 root 账户下执行：
 
 ```bash
-apk update && apk add --no-cache bash curl && curl -fsSL -o songbox.sh https://raw.githubusercontent.com/NeverF1ower/songbox/main/songbox.sh && chmod +x songbox.sh && bash ./songbox.sh
+apk update && apk add --no-cache bash curl && curl -fsSL -o musicbox.sh https://raw.githubusercontent.com/NeverF1ower/musicbox/main/musicbox.sh && chmod +x musicbox.sh && bash ./musicbox.sh
 ```
 
-首次成功安装协议后，脚本会创建快捷命令：
+首次运行后，脚本会创建快捷命令（两者等价，`vless` 为兼容旧版保留）：
 
 ```bash
+mb
 vless
 ```
 
@@ -145,6 +149,41 @@ vless
 - 使用 WARP 作为指定流量或默认出口。
 - 设置端口访问限制并审计脚本写入的防火墙规则。
 - 使用 Realm 建立中转机到落地机的 TCP/UDP 端口转发。
+- 分流规则选择“仅 IPv4 / 仅 IPv6”时，域名与 geosite 规则只决定出站的解析策略，不再附加 `ip_version` 匹配条件（sing-box 对域名目标不匹配 `ip_version`，v0.1.x 中这类规则实际从未命中）。
+
+### NAT 机资源限制
+
+在「管理协议服务」中设置，修改即时生效、重启后保留：
+
+| 功能 | systemd（Debian / Ubuntu / RHEL 系） | Alpine OpenRC |
+| --- | --- | --- |
+| CPU 限额 | Sing-box、Realm、Snell 共同放入 `mbproxy.slice`，在 slice 上设置 `CPUQuota`，限制合计用量 | 作用于 Sing-box 的 OpenRC cgroup |
+| UDP 限速 | `musicbox-udp-limit.service` + nftables，按方向限速 TUIC / Hysteria2（可选 Realm）端口 | `songbox-udp-limit` OpenRC 服务 |
+
+`100%` 等于一个 vCPU。LXC / OpenVZ 等容器 VPS 若未开放 cgroup CPU 控制器，限额无法生效，脚本会明确提示；UDP 限速需要 nftables 与 `NET_ADMIN` 权限。TCP 流量由拥塞控制自行收敛，CPU 限额会同时约束其处理开销。
+
+### 系统工具
+
+主菜单 `16`：
+
+- 系统更新 / 系统清理（软件包缓存、无用依赖、旧日志、可选 Docker 悬空镜像）。
+- BBR / 内核参数优化：进入下方的自适应网络调优，另含系统通用参数（文件句柄、inotify、swappiness、panic 自动重启）和 XanMod BBRv3 内核安装 / 更新 / 卸载（Debian 12+ / Ubuntu 24.04+ 的 x86_64 KVM 机器）。
+- Docker 管理：安装（官方源或阿里云镜像）、容器新建 / 启停 / 日志 / 终端 / 删除 / 重启策略、镜像、Compose 项目、网络与数据卷、`daemon.json`（日志轮转、IPv6、镜像加速、live-restore）、清理与卸载。
+- SSH：修改 root 密码、开启 root 密码登录或改为仅密钥登录、修改端口。受管配置写在 `sshd_config` 顶部，优先于 cloud-init 等 drop-in；改端口会注释其它 `Port` 行，处理 Ubuntu 的 `ssh.socket` 与 SELinux，`sshd -t` 校验失败或新端口未监听时自动回滚。
+- 虚拟内存：创建 / 调整 / 删除 `/swapfile`（兼容 btrfs），写入 fstab。
+- DNS 优化：国际（Cloudflare + Google）、国内（阿里 + 腾讯）或自定义；兼容 systemd-resolved，可一键恢复。
+- 切换系统更新源：官方、阿里云、腾讯云、中科大、清华；支持 Debian（含 deb822）、Ubuntu（含 ARM ports）、Kali、Alpine，切换后验证，失败自动还原。
+
+### 一键重装系统
+
+主菜单 `17`，调用 [bin456789/reinstall](https://github.com/bin456789/reinstall)（运行时从 GitHub 下载，失败时使用作者的国内镜像 cnb.cool）。
+
+- 目标系统：Debian 13 / 12、Alpine、Kali Rolling、飞牛 fnOS、Windows（Windows 11 / 10 LTSC、Server 2025 / 2022、Windows 11 Pro 或自定义 ISO）。
+- 安装前依次设置：用户名、密码（可随机生成）或 SSH 公钥（支持 `github:用户名`）、SSH 端口、主机名；Windows 另设语言与 RDP 端口。
+- 显示完整摘要（含密码）后，必须手动输入 `REINSTALL` 才会执行；重启前可运行 `bash reinstall.sh reset` 取消。
+- 检测到代理或 Realm 配置时先提示导出 musicbox 备份，并提醒把备份下载到本地（重装会清空整块硬盘）。
+- 不支持 OpenVZ / LXC 等容器 VPS，脚本会直接拒绝。
+- fnOS 设置的账号只用于安装期间查看日志，装好后请访问 `http://IP:5666` 创建用户。
 
 ## BBR3、双栈与 NAT 自适应优化
 
@@ -228,15 +267,17 @@ tc qdisc show
 | `vless --list-backup <文件>` | 只读查看备份中的协议、端口和用户数 |
 | `vless --verify-backup <文件>` | 校验归档结构、文件类型、大小、内部清单和 `db.json` |
 | `vless --restore <文件> [--only p1,p2]` | 完整或按协议恢复配置 |
+| `vless --cpu-quota [百分比\|0]` | 查看或设置 NAT 机 CPU 限额 |
+| `vless --udp-limit [接收 发送 [--realm\|--no-realm] \| 0]` | 查看或设置 UDP 端口限速（Mbps） |
 | `vless --help` | 查看命令行帮助 |
 
 备份示例：
 
 ```bash
-vless --backup /root/songbox-backup.tar.gz
-vless --verify-backup /root/songbox-backup.tar.gz
-vless --list-backup /root/songbox-backup.tar.gz
-vless --restore /root/songbox-backup.tar.gz --only vless-reality,hy2
+vless --backup /root/musicbox-backup.tar.gz
+vless --verify-backup /root/musicbox-backup.tar.gz
+vless --list-backup /root/musicbox-backup.tar.gz
+vless --restore /root/musicbox-backup.tar.gz --only vless-reality,hy2
 ```
 
 新备份在发布前会调用恢复解析器自检，并写入覆盖包内全部普通文件的 `manifest.sha256`。恢复会先在临时目录完成路径、文件类型、体积、清单与 JSON 校验，再原子切换配置；新服务启动失败时自动回滚旧配置。兼容旧版的 `db.json`、`etc/db.json`、`etc/vless-reality/db.json`、外层包装目录、`root/.acme.sh` 和 `var/www/decoy` 布局。
@@ -244,7 +285,7 @@ vless --restore /root/songbox-backup.tar.gz --only vless-reality,hy2
 跨机器传输时建议在可信设备另存整个备份的 SHA-256，并在恢复前传入；包内清单能发现损坏和漏文件，但不能代替外部可信哈希：
 
 ```bash
-SONGBOX_RESTORE_SHA256='<64位哈希>' vless --restore /root/songbox-backup.tar.gz
+SONGBOX_RESTORE_SHA256='<64位哈希>' vless --restore /root/musicbox-backup.tar.gz
 ```
 
 非交互恢复还必须显式设置 `SONGBOX_RESTORE_ASSUME_YES=1`。备份包包含代理凭据、用户信息、DNS API 凭据和证书私钥，默认权限为 `600`；请及时下载到可信设备并加密保存。
@@ -253,7 +294,7 @@ SONGBOX_RESTORE_SHA256='<64位哈希>' vless --restore /root/songbox-backup.tar.
 
 仓库的 [`assets/decoy-sites`](assets/decoy-sites) 提供三个无外部依赖的原创单文件模板：服务状态页、产品文档页和个人作品页。脚本同时恢复了 v2ray-agent 当前的 `html1.zip`–`html9.zip` 九套完整静态站入口（旧版本曾只随机选择 1–6）：新手引导、游戏网站、个人博客、企业站、音乐解锁工具、mikutap、第二套企业站、第二套个人博客和 404 跳转页。
 
-九个第三方压缩包固定到 v2ray-agent 的具体提交，不跟随 `master` 漂移；下载后必须通过仓库记录的 SHA-256、归档路径和解包文件类型检查才会部署。约 36 MiB 的压缩包没有复制进 songbox Git 历史，来源、许可证和哈希记录见 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) 与 [`v2ray-agent.sha256`](assets/decoy-sites/v2ray-agent.sha256)。下载失败时仍可使用三套 songbox 轻量页或内置极简页。
+九个第三方压缩包固定到 v2ray-agent 的具体提交，不跟随 `master` 漂移；下载后必须通过仓库记录的 SHA-256、归档路径和解包文件类型检查才会部署。约 36 MiB 的压缩包没有复制进本仓库 Git 历史，来源、许可证和哈希记录见 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) 与 [`v2ray-agent.sha256`](assets/decoy-sites/v2ray-agent.sha256)。下载失败时仍可使用三套 musicbox 轻量页或内置极简页。
 
 ## 重要文件
 
@@ -264,9 +305,10 @@ SONGBOX_RESTORE_SHA256='<64位哈希>' vless --restore /root/songbox-backup.tar.
 | `/etc/vless-reality/certs/` | 证书和私钥 |
 | `/etc/vless-reality/ruleset/` | geosite/geoip 规则集缓存 |
 | `/usr/local/bin/sing-box` | Sing-box 二进制 |
-| `/usr/local/bin/songbox.sh` | 安装后的规范管理脚本 |
+| `/usr/local/bin/musicbox.sh` | 安装后的规范管理脚本 |
+| `/usr/local/bin/songbox.sh` | v0.1.x 旧路径，升级后为指向 `musicbox.sh` 的兼容链接 |
 | `/usr/local/bin/vless-server.sh` | 兼容旧安装的符号链接 |
-| `/usr/local/bin/vless`、`/usr/bin/vless` | 管理脚本快捷命令 |
+| `/usr/local/bin/mb`、`/usr/local/bin/vless`、`/usr/bin/vless` | 管理脚本快捷命令 |
 | `/var/log/vless-server.log` | 脚本运行日志 |
 | `/var/log/vless-singbox.log` | Sing-box debug 日志（仅在菜单切到 debug 时写入，超过 50 MiB 自动截断；默认 warn 级别走 journald / OpenRC 日志） |
 | `/etc/sysctl.d/99-zz-vless-tuning.conf` | 网络优化生成的 sysctl 配置 |
@@ -298,13 +340,19 @@ vless --backup
 
 ## 更新
 
-可在主菜单选择“检查脚本更新”，也可以重新下载最新版 `songbox.sh`。`v0.1.0` 起规范安装路径改为 `/usr/local/bin/songbox.sh`，快捷命令仍是 `vless`。
+可在主菜单选择“检查脚本更新”，也可以重新下载最新版 `musicbox.sh`。
+
+### 从 songbox 升级到 musicbox
+
+`v0.2.0` 起项目改名为 musicbox，规范安装路径为 `/usr/local/bin/musicbox.sh`，新增快捷命令 `mb`，`vless` 继续可用。`/etc/vless-reality` 下的配置、证书、用户和所有服务名都不变，升级不会中断代理。
+
+已安装 songbox 的 VPS 直接在旧菜单执行“检查脚本更新”即可：旧更新器会下载仓库里的 `songbox.sh`——它现在是一个迁移引导，运行后自动下载并校验 `musicbox.sh`、安装到新路径，再把 `songbox.sh`、`vless-server.sh` 改成兼容链接（原文件备份为 `.pre-musicbox.bak`）。新版更新器只会下载 `musicbox.sh`，不会再拉取迁移引导。
 
 `v0.1.3` 已通过 Sing-box `v1.13.12` 和 `v1.14.0` 的真实内核配置校验。`v0.1.3` 起服务端配置不再写入 `auto_detect_interface` 与 `experimental.cache_file`：前者会拉起 sing-tun 的 networkUpdateMonitor，在 netlink 事件频繁的宿主机上可能 select 空转并占满一个 CPU 核心；后者在纯服务端没有可缓存的状态。脚本继续兼容旧 VPS 上的 Sing-box `v1.11`，新安装和“更新到最新版”会使用官方最新稳定版本。核心更新采用暂存下载、SHA-256 校验、候选配置预检、原子切换、服务与监听端口验证；失败时自动回滚旧核心和旧配置。
 
 `v0.1.6` 已通过 Sing-box `v1.14.8` 和 `v1.15.0-alpha.17` 的全协议配置校验（16 个入站，含 ShadowTLS 后端、链式出站与分流规则），没有弃用告警。Alpine 等 musl 系统改用官方静态 musl 构建，不再依赖 gcompat。
 
-旧 VPS 可以直接在旧版菜单中执行“检查脚本更新”：旧脚本会从原仓库地址下载新版，新版首次启动后会迁移到规范路径，并把 `/usr/local/bin/vless-server.sh` 改成兼容链接；旧文件会保留为 `.pre-songbox.bak`。新版更新器同时尝试新旧仓库地址，仓库改名期间不会中断升级链路。原有 `/etc/vless-reality` 配置和服务名保持不变。
+更早使用 `vless-server.sh` 的 VPS 同样可以在旧菜单执行“检查脚本更新”：旧脚本会从原仓库地址下载新版，新版首次启动后会迁移到规范路径，并把 `/usr/local/bin/vless-server.sh` 改成兼容链接；旧文件会保留为 `.pre-songbox.bak`。新版更新器同时尝试新旧仓库地址，仓库改名期间不会中断升级链路。原有 `/etc/vless-reality` 配置和服务名保持不变。
 
 第三方下载镜像默认关闭。只有在你确认镜像可信时才应临时设置 `ALLOW_THIRD_PARTY_MIRRORS=1`；官方发布未提供 SHA-256 时，交互模式会要求确认，非交互模式默认拒绝。
 
