@@ -21,9 +21,9 @@ jobs:
       - name: Install test dependency
         run: sudo apt-get update && sudo apt-get install -y jq shellcheck
       - name: Check Bash syntax
-        run: for file in songbox.sh tests/*.sh; do bash -n "$file" || exit; done
+        run: for file in musicbox.sh songbox.sh tests/*.sh; do bash -n "$file" || exit; done
       - name: Run ShellCheck
-        run: shellcheck --severity=warning --shell=bash songbox.sh tests/*.sh
+        run: shellcheck --severity=warning --shell=bash musicbox.sh songbox.sh tests/*.sh
       - name: Test backup, restore, and compatibility paths
         env:
           SONGBOX_TEST_JQ: /usr/bin/jq
@@ -36,6 +36,8 @@ jobs:
           bash tests/test_subscription_sync.sh
           bash tests/test_surge_vless.sh
           bash tests/test_realm_assets.sh
+          bash tests/test_nat_limits.sh
+          bash tests/test_system_tools.sh
           bash tests/test_singbox_upgrade.sh
 
   singbox-config-compat:
