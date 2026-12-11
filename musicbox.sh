@@ -9,7 +9,7 @@ if (( BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 1) ))
 fi
 
 #═══════════════════════════════════════════════════════════════════════════════
-#  musicbox v0.2.0 [Sing-box + Realm 统一管理]（原 songbox）
+#  musicbox v0.2.1 [Sing-box + Realm 统一管理]（原 songbox）
 #
 #  架构:
 #    • Sing-box 内核: 承载除 Snell 外的全部协议（TCP/TLS/QUIC 统一管理）
@@ -38,6 +38,9 @@ fi
 #    /surge        兼容版，不含 VLESS，适用于全部 Surge 版本
 #    /surge-vless  含 VLESS（REALITY / Vision / WS），需 Surge iOS 6.0+ / Mac 6.12+
 #
+#  v0.2.1:
+#    • 修复：acme.sh 3.1.8 起拒绝 -k ec-256，证书申请直接失败；改用 ec-384
+#
 #  v0.2.0（改名 musicbox）:
 #    • 改名：脚本 musicbox.sh，新增快捷命令 mb（vless 继续可用）；/etc/vless-reality
 #      与各服务名不变，songbox 机器在旧菜单“检查脚本更新”即可平滑迁移
@@ -58,7 +61,7 @@ fi
 #    • Oracle Linux 使用 oracle-epel-release；Realm 依赖只装缺失项，避免 coreutils-single 冲突
 #═══════════════════════════════════════════════════════════════════════════════
 
-readonly VERSION="0.2.0"
+readonly VERSION="0.2.1"
 readonly AUTHOR="NeverF1ower"
 readonly SCRIPT_NAME="musicbox"
 readonly CUSTOM_BUILD="backup-v2+compat-upgrade+realm+subscription-sync+sb-1.14+surge-vless-sub+snell-6.0.0+alpine-cpu-quota+realm-udp-limit+realm-glibc-fallback+sb-1.14.8-musl+sb-log-level+musicbox+nat-systemd+systools+reinstall"
@@ -2488,6 +2491,10 @@ if command -v nginx >/dev/null 2>&1; then nginx -s reload 2>/dev/null || true; f
 }
 
 # acme.sh 是否已存在该域名的证书
+# 证书密钥类型。acme.sh 3.1.8 起默认 ec-384，并拒绝 ec-256（除非加 --force）。
+# P-384 被所有主流 TLS 客户端支持；可用 MUSICBOX_ACME_KEYLENGTH 覆盖（如 2048 / ec-521）。
+readonly ACME_KEYLENGTH="${MUSICBOX_ACME_KEYLENGTH:-ec-384}"
+
 _acme_has_cert() {
     local d="$1"
     [[ -s "$HOME/.acme.sh/${d}_ecc/fullchain.cer" || -s "$HOME/.acme.sh/${d}/fullchain.cer" ]]
@@ -2497,6 +2504,10 @@ _acme_has_cert() {
 _acme_explain_failure() {
     local log="$1" rc="${2:-0}"
     [[ -f "$log" ]] || return 0
+    if grep -q "is no longer recommended" "$log"; then
+        _err "acme.sh 拒绝了当前的密钥长度 ${ACME_KEYLENGTH}"
+        echo -e "  ${C}请不要把 MUSICBOX_ACME_KEYLENGTH 设为 ec-256；留空即使用 ec-384${NC}" >&2
+    fi
     if grep -q "Please install socat" "$log"; then
         _err "缺少 socat（HTTP-01 standalone 依赖它）"
         echo -e "  ${C}已尝试自动安装；若仍失败可手动: ${D}apt install -y socat${NC}" >&2
@@ -2560,7 +2571,7 @@ issue_cert_dns_api() {
 
     args=(--issue -d "$acme_domain")
     [[ -n "$extra" ]] && args+=(-d "$extra")
-    args+=(--dns "$DNS_PROVIDER" -k ec-256 --server "${SSL_CA:-letsencrypt}")
+    args+=(--dns "$DNS_PROVIDER" -k "$ACME_KEYLENGTH" --server "${SSL_CA:-letsencrypt}")
     [[ -n "$(get_ipv4)" ]] || args+=(--listen-v6)
     # 该域名已有 acme 记录时必须 --force，否则 acme.sh 会 "Skipping" 而我们
     # 会误把旧证书（可能已过期或验证方式已变）重新装一遍
@@ -2632,7 +2643,7 @@ issue_cert_http01() {
     _info "申请证书 (HTTP-01): ${d}"
     local log fargs=(); log=$(mktemp)
     _acme_has_cert "$d" && fargs+=(--force)
-    "$acme" --issue -d "$d" --standalone --httpport 80 -k ec-256 \
+    "$acme" --issue -d "$d" --standalone --httpport 80 -k "$ACME_KEYLENGTH" \
         --server "${SSL_CA:-letsencrypt}" "${fargs[@]}" >"$log" 2>&1
     local rc=$?
     grep -viE 'debug|^$' "$log" | tail -20 | sed 's/^/    /' >&2
@@ -2653,7 +2664,7 @@ issue_cert_manual_dns() {
     local d="$1" acme out txt
     acme=$(_acme_bin) || return 1
     _info "申请证书 (手动 DNS TXT): ${d}"
-    out=$("$acme" --issue -d "$d" --dns -k ec-256 --server "${SSL_CA:-letsencrypt}" \
+    out=$("$acme" --issue -d "$d" --dns -k "$ACME_KEYLENGTH" --server "${SSL_CA:-letsencrypt}" \
         --yes-I-know-dns-manual-mode-enough-go-ahead-please 2>&1)
     txt=$(printf '%s' "$out" | sed -n "s/.*TXT value: *'\([^']*\)'.*/\1/p" | head -1)
     [[ -z "$txt" ]] && { _err "未能取得 TXT 记录值"; printf '%s\n' "$out" | tail -10 | sed 's/^/    /' >&2; return 1; }
@@ -4943,7 +4954,7 @@ _sb_users() {
 
 # sing-box 1.14 起 Hysteria2 客户端默认模拟 Chrome QUIC 握手，服务端证书若为
 # Ed25519 会直接握手失败（客户端需手动 disable_chrome_parrot）。acme.sh 默认
-# ec-256、脚本自签为 P-256，都不受影响；这里只拦接管来的 Ed25519 证书。
+# ECDSA（P-384）、脚本自签为 P-256，都不受影响；这里只拦接管来的 Ed25519 证书。
 _sb_warn_hy2_ed25519_cert() {
     [[ -n "${_SB_HY2_CERT_CHECKED:-}" ]] && return 0
     _SB_HY2_CERT_CHECKED=1
