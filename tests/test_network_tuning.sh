@@ -20,8 +20,8 @@ export SONGBOX_TEST_GUARD_OPENRC="$TEST_ROOT/songbox-sysctl.init"
 export SONGBOX_TEST_SYSTEMD_RUN="$TEST_ROOT/no-systemd"
 export SONGBOX_TUNING_PROC_ROOT="$TEST_ROOT/proc"
 mkdir -p "$TEST_ROOT/sysctl.d" "$SONGBOX_TUNING_PROC_ROOT/self"
-# shellcheck source=../songbox.sh
-source "$ROOT_DIR/songbox.sh"
+# shellcheck source=../musicbox.sh
+source "$ROOT_DIR/musicbox.sh"
 _log() { :; }
 
 declare -A ACTUAL=()

@@ -16,8 +16,8 @@ export SONGBOX_SOURCE_ONLY=1
 export SONGBOX_CFG_DIR="$TEST_ROOT/etc/vless-reality"
 mkdir -p "$SONGBOX_CFG_DIR"
 
-# shellcheck source=../songbox.sh
-source "$ROOT_DIR/songbox.sh"
+# shellcheck source=../musicbox.sh
+source "$ROOT_DIR/musicbox.sh"
 
 # 离线桩：固定地址/国家，证书视为自签
 _log() { :; }

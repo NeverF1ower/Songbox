@@ -14,8 +14,8 @@ export SONGBOX_CFG_DIR="$TEST_ROOT/etc/vless-reality"
 export SONGBOX_SITE_ROOT="$TEST_ROOT/var/www/decoy"
 mkdir -p "$SONGBOX_CFG_DIR" "$SONGBOX_SITE_ROOT"
 
-# shellcheck source=../songbox.sh
-source "$ROOT_DIR/songbox.sh"
+# shellcheck source=../musicbox.sh
+source "$ROOT_DIR/musicbox.sh"
 
 [[ ${#DECOY_TPL_NAME[@]} -eq 9 ]] || fail "v2ray-agent template count is not 9"
 [[ ${#DECOY_TPL_SHA256[@]} -eq 9 ]] || fail "v2ray-agent digest count is not 9"
@@ -34,8 +34,8 @@ pass "nine pinned v2ray-agent templates have matching SHA-256 values"
 
 assert_eq "$(_decoy_tpl_description 'v2ray-agent:6')" "v2ray-agent 模板 6 (mikutap 互动页)" "new template marker"
 assert_eq "$(_decoy_tpl_description '6')" "v2ray-agent 旧版模板 6 (mikutap 互动页)" "legacy numeric marker"
-assert_eq "$(_decoy_tpl_description 'docs.html')" "songbox 轻量模板 2 (产品文档页)" "v0.1.0 marker"
-assert_eq "$(_decoy_tpl_description 'songbox:3')" "songbox 轻量模板 3 (个人作品页)" "new songbox marker"
+assert_eq "$(_decoy_tpl_description 'docs.html')" "musicbox 轻量模板 2 (产品文档页)" "v0.1.0 marker"
+assert_eq "$(_decoy_tpl_description 'songbox:3')" "musicbox 轻量模板 3 (个人作品页)" "new songbox marker"
 pass "new, legacy, and v0.1.0 template markers remain readable"
 
 # Optional full fixture test. The local audit passes the nine pinned upstream archives

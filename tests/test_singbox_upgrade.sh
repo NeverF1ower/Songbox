@@ -15,8 +15,8 @@ export SONGBOX_SB_BIN="$TEST_ROOT/usr/local/bin/sing-box"
 export SONGBOX_SB_SERVICE_FILE="$TEST_ROOT/etc/init.d/vless-singbox"
 mkdir -p "$(dirname "$SONGBOX_SB_BIN")" "$(dirname "$SONGBOX_SB_SERVICE_FILE")" "$SONGBOX_CFG_DIR"
 
-# shellcheck source=../songbox.sh
-source "$ROOT_DIR/songbox.sh"
+# shellcheck source=../musicbox.sh
+source "$ROOT_DIR/musicbox.sh"
 export DISTRO=alpine
 
 _log() { :; }

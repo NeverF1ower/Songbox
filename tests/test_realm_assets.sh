@@ -8,8 +8,8 @@ pass() { echo "ok - $*"; }
 
 export SONGBOX_SOURCE_ONLY=1 SONGBOX_CFG_DIR="$TEST_ROOT/etc/vless-reality"
 mkdir -p "$SONGBOX_CFG_DIR"
-# shellcheck source=../songbox.sh
-source "$ROOT_DIR/songbox.sh"
+# shellcheck source=../musicbox.sh
+source "$ROOT_DIR/musicbox.sh"
 
 ARCH="" LIBC="" GV=""
 uname() { if [[ "$1" == "-m" ]]; then echo "$ARCH"; else command uname "$@"; fi; }

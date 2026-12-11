@@ -15,8 +15,8 @@ export SONGBOX_SOURCE_ONLY=1
 export SONGBOX_CFG_DIR="$TEST_ROOT/etc/vless-reality"
 export SONGBOX_SB_BIN="$SB_TEST_BIN"
 
-# shellcheck source=../songbox.sh
-source "$ROOT_DIR/songbox.sh"
+# shellcheck source=../musicbox.sh
+source "$ROOT_DIR/musicbox.sh"
 
 _log() { :; }
 _has_ipv6() { return 1; }

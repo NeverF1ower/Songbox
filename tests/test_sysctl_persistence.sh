@@ -25,8 +25,8 @@ export SONGBOX_TEST_GUARD_OPENRC="$T/init.d/songbox-sysctl"
 export SONGBOX_TEST_SYSTEMD_RUN="$T/run-systemd"
 export SONGBOX_TUNING_PROC_ROOT="$T/proc"
 mkdir -p "$T/systemd" "$T/init.d" "$T/run-systemd" "$SONGBOX_TUNING_PROC_ROOT/self"
-# shellcheck source=../songbox.sh
-source "$ROOT_DIR/songbox.sh"
+# shellcheck source=../musicbox.sh
+source "$ROOT_DIR/musicbox.sh"
 _log() { :; }
 _ask_yes() { return 0; }
 _ensure_sysctl_boot_load() { return 0; }

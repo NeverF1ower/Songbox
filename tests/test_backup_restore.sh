@@ -54,8 +54,8 @@ export SONGBOX_LEGACY_SYSTEM_SCRIPT="$TEST_ROOT/usr/local/bin/vless-server.sh"
 export HOME="$TEST_ROOT/home"
 mkdir -p "$SONGBOX_CFG_DIR/realm" "$SONGBOX_SITE_ROOT" "$HOME/.acme.sh"
 
-# shellcheck source=../songbox.sh
-source "$ROOT_DIR/songbox.sh"
+# shellcheck source=../musicbox.sh
+source "$ROOT_DIR/musicbox.sh"
 
 _sha256_file() {
     if [[ ! -s "$1" ]]; then

@@ -13,8 +13,8 @@ export SONGBOX_SOURCE_ONLY=1
 export SONGBOX_CFG_DIR="$TEST_ROOT/etc/vless-reality"
 mkdir -p "$SONGBOX_CFG_DIR"
 
-# shellcheck source=../songbox.sh
-source "$ROOT_DIR/songbox.sh"
+# shellcheck source=../musicbox.sh
+source "$ROOT_DIR/musicbox.sh"
 
 # Keep the test independent of network access and of the full protocol renderer.
 _log() { :; }
@@ -74,7 +74,7 @@ for fn in do_install uninstall_specific_protocol _add_user check_and_disable_exp
         fail "$fn does not refresh subscription files"
 done
 if grep -nE '\[\[ -f "\$CFG/sub\.info" \]\].*(generate_sub_files|_refresh_subscription_files)' \
-        "$ROOT_DIR/songbox.sh"; then
+        "$ROOT_DIR/musicbox.sh"; then
     fail "subscription refresh is still gated by the public-service state"
 fi
 pass "protocol and user mutation paths refresh independently of public-service state"

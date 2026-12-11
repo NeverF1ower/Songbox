@@ -10,8 +10,8 @@ pass() { echo "ok - $*"; }
 SB="${SONGBOX_TEST_SB_BIN:-}"
 [[ -x "$SB" ]] || fail "set SONGBOX_TEST_SB_BIN to an executable sing-box binary"
 export SONGBOX_SOURCE_ONLY=1 SONGBOX_CFG_DIR="$TEST_ROOT/etc/vless-reality" SONGBOX_SB_BIN="$SB"
-# shellcheck source=../songbox.sh
-source "$ROOT_DIR/songbox.sh"
+# shellcheck source=../musicbox.sh
+source "$ROOT_DIR/musicbox.sh"
 _log() { :; }; _has_ipv6() { return 1; }; _can_dual_stack() { return 1; }
 
 init_db >/dev/null || fail "database initialization failed"
